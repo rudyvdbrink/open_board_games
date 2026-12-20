@@ -123,7 +123,7 @@ def play_game(game: str, game_id: str, bots: dict, admin: str, images: bool, qui
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--game", choices=obg.games(), default="chess")
+    parser.add_argument("--game", choices=sorted(obg.games.GAMES), default="chess")
     parser.add_argument("--white", choices=BOTS, default="random")
     parser.add_argument("--black", choices=BOTS, default="random")
     parser.add_argument("--games", type=int, default=1)

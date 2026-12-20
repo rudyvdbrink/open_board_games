@@ -23,7 +23,7 @@ from typing import Any
 
 from . import auth, store
 from .errors import GameError
-from .games import game_names, get_game
+from .games import get_game
 from .games.base import Game, IllegalAction, InvalidPosition, Outcome
 
 TOKEN_ENV = "OBG_TOKEN"
@@ -301,17 +301,12 @@ def _rejected(g: _Game, error: str) -> Result:
 
 # -- creating games ---------------------------------------------------------
 
-def games() -> list[str]:
-    """Return the names of the games that can be played, such as ["chess"]."""
-    return game_names()
-
-
 def new_game(game: str = "chess", game_id: str | None = None, *, token: str | None = None,
              players: dict[str, str] | None = None, options: dict | None = None,
              overwrite: bool = False, image: bool = True) -> Result:
     """Create a game and write its start position and board image.
 
-    game: the game name, see games().
+    game: the game name: "chess", "backgammon" or "muhle".
     game_id: the id of the new game, or None for the next free id such as "chess-1".
     token: the admin token. With a token (or OBG_TOKEN set) the game is secured,
         and players need their derived tokens. Without one the game is open.
@@ -391,7 +386,8 @@ def play(game_id: str, move: str, *, token: str | None = None, offer_draw: bool 
     g.record["draw_offer"] = role if offer_draw else offer
     _settle(g, actor or role)
     note = " and offers a draw" if offer_draw else ""
-    result = _changed(g, f"{_name(role)} played {entry['notation']} ({entry['action']}){note}.", image)
+    action = f" ({entry['action']})" if entry["action"] != entry["notation"] else ""
+    result = _changed(g, f"{_name(role)} played {entry['notation']}{action}{note}.", image)
     result["move"] = {k: entry[k] for k in ("role", "notation", "action")}
     return result
 

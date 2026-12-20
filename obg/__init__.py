@@ -19,7 +19,6 @@ from .api import (
     accept_draw,
     claim_draw,
     end_game,
-    games,
     history,
     legal_moves,
     list_games,
@@ -35,7 +34,7 @@ from .auth import derive as derive_token
 from .errors import GameError
 
 __all__ = [
-    "GameError", "Result", "accept_draw", "claim_draw", "derive_token", "end_game", "games",
+    "GameError", "Result", "accept_draw", "claim_draw", "derive_token", "end_game",
     "history", "legal_moves", "list_games", "new_game", "play", "render", "resign",
     "set_position", "state", "undo",
 ]
