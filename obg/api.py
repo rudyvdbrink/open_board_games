@@ -109,8 +109,9 @@ def _settle(g: _Game, by: str) -> None:
     rng = random.SystemRandom()
     while not g.rules.outcome(g.state) and g.rules.chance_pending(g.state):
         value = g.rules.roll(g.state, rng)
+        notation = g.rules.chance_notation(g.state, value)
         _push(g, g.rules.apply_chance(g.state, value),
-              {"role": None, "by": by, "action": value, "notation": value, "time": _now()})
+              {"role": None, "by": by, "action": value, "notation": notation, "time": _now()})
     g.outcome = g.rules.outcome(g.state)
 
 
@@ -158,10 +159,6 @@ def _require_turn(g: _Game, actor: str | None, what: str) -> str:
         raise GameError(f"It is {role}'s turn in game {g.id!r}, and your token is for {actor}. "
                         f"Only the player to move can {what}.")
     return role
-
-
-def _opponent(rules: Game, role: str) -> str:
-    return rules.roles[(rules.roles.index(role) + 1) % len(rules.roles)]
 
 
 # -- text and images ---------------------------------------------------------
@@ -250,16 +247,17 @@ def _view(g: _Game, index: int | None = None) -> Result:
         info.update(status="history", to_move=rules.to_move(st), legal_moves=None, draw_claim=None, draw_offer=None)
         lines.append(f"This is an earlier position: ply {index} of {g.ply}.")
     if move:
-        lines.append(f"Last move: {move['notation']} by {_name(move['role'])}.")
+        lines.append(f"Last move: {move['notation']}" + (f" by {_name(move['role'])}." if move["role"] else "."))
     if current and info["draw_offer"]:
-        lines.append(f"{_name(info['draw_offer'])} offers a draw. {_name(_opponent(rules, info['draw_offer']))} "
+        lines.append(f"{_name(info['draw_offer'])} offers a draw. {_name(rules.opponent(info['draw_offer']))} "
                      "can accept with accept_draw(), or decline by playing a move.")
     if current and info["draw_claim"]:
         lines.append(f"{_name(info['to_move'])} can claim a draw now ({info['draw_claim']}) with claim_draw().")
     lines += ["", rules.describe(st), ""]
     if current and not g.outcome:
-        lines.append(f"Legal moves for {_name(info['to_move'])} ({len(info['legal_moves'])}): "
-                     f"{' '.join(info['legal_moves'])}")
+        legal = info["legal_moves"]
+        sep = ", " if any(" " in a for a in legal) else " "
+        lines.append(f"Legal moves for {_name(info['to_move'])} ({len(legal)}): {sep.join(legal)}")
     image = _image_path(g, index)
     if image.is_file():
         info["image"] = str(image)
@@ -417,8 +415,10 @@ def claim_draw(game_id: str, move: str | None = None, *, token: str | None = Non
     g = _load(game_id)
     actor = _actor(g, _token(token))
     _require_ongoing(g)
-    role = _require_turn(g, actor, "claim a draw")
     rules = g.rules
+    if not rules.draw_claims:
+        raise GameError(f"{rules.title} has no draw claims.")
+    role = _require_turn(g, actor, "claim a draw")
     if move is None:
         reason = rules.draw_claim(g.state)
         if not reason:
@@ -463,9 +463,14 @@ def claim_draw(game_id: str, move: str | None = None, *, token: str | None = Non
     return result
 
 
-def resign(game_id: str, *, token: str | None = None, role: str | None = None) -> Result:
+def resign(game_id: str, *, token: str | None = None, role: str | None = None,
+           level: str | None = None) -> Result:
     """Resign the game. In a secured game the token says who resigns; in an open
-    game, role does (default: the side to move)."""
+    game, role does (default: the side to move).
+
+    Backgammon: only allowed when no contact remains (WBGF rule 4.5), and level
+    says what is conceded: "single", "gammon" or "backgammon".
+    """
     g = _load(game_id)
     actor = _actor(g, _token(token))
     _require_ongoing(g)
@@ -476,10 +481,13 @@ def resign(game_id: str, *, token: str | None = None, role: str | None = None) -
     role = role or g.rules.to_move(g.state)
     if role not in g.rules.roles:
         raise GameError(f"role must be one of: {', '.join(g.rules.roles)}.")
-    winner = _opponent(g.rules, role)
-    g.outcome = Outcome(g.rules.win_result(winner), winner, f"{role} resigned")
+    try:
+        outcome = g.rules.resign(g.state, role, level)
+    except IllegalAction as e:
+        return _rejected(g, f"Cannot resign: {e}")
+    g.outcome = outcome
     g.record["draw_offer"] = None
-    return _changed(g, f"{_name(role)} resigned.")
+    return _changed(g, f"{_name(role)} resigned: {outcome.result} ({outcome.reason}).")
 
 
 def accept_draw(game_id: str, *, token: str | None = None) -> Result:
@@ -490,7 +498,7 @@ def accept_draw(game_id: str, *, token: str | None = None) -> Result:
     offer = g.record.get("draw_offer")
     if not offer:
         raise GameError(f"There is no draw offer in game {game_id!r}.")
-    role = _opponent(g.rules, offer)
+    role = g.rules.opponent(offer)
     if actor not in (None, "admin", role):
         raise GameError(f"Only {role} can accept the draw that {offer} offered.")
     g.outcome = Outcome(g.rules.draw_result, None, "draw agreed")
@@ -534,7 +542,7 @@ def history(game_id: str) -> Result:
                **{role: players.get(role, _name(role)) for role in rules.roles}}
     if out:
         headers["termination"] = out.reason
-    moves_text = rules.format_moves(start, notations) if notations else "No moves yet."
+    moves_text = rules.format_moves(start, moves) if moves else "No moves yet."
     return Result(game_id=g.id, moves=moves, start=g.history[0]["position"], moves_text=moves_text,
                   export=rules.export(start, notations, headers, out.result if out else None), **_status(g),
                   text="\n".join([f"Game {g.id} ({rules.title}). {_player_line(g)}.", _status_line(g), moves_text]))
@@ -587,9 +595,12 @@ def set_position(game_id: str, position: str, *, token: str | None = None) -> Re
 
 
 def undo(game_id: str, plies: int = 1, *, token: str | None = None) -> Result:
-    """Take back the last moves (plies). Admin only. A finished game goes on."""
+    """Take back the last moves (plies). Admin only. A finished game goes on.
+
+    Dice rolls count as plies. Taking back a roll means the dice are rolled again.
+    """
     g = _load(game_id)
-    _require_admin(g, _token(token))
+    by = _require_admin(g, _token(token))
     if not isinstance(plies, int) or isinstance(plies, bool) or plies < 1:
         raise GameError("plies must be a whole number of 1 or more.")
     if plies > g.ply:
@@ -598,7 +609,7 @@ def undo(game_id: str, plies: int = 1, *, token: str | None = None) -> Result:
     g.state = g.rules.restore([e["position"] for e in g.history])
     g.record["state"] = g.rules.to_data(g.state)
     g.record["draw_offer"] = None
-    g.outcome = g.rules.outcome(g.state)
+    _settle(g, by)
     return _changed(g, f"Took back {plies} {'ply' if plies == 1 else 'plies'}.")
 
 

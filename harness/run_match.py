@@ -1,4 +1,4 @@
-"""Play complete chess games between simple bots on this machine.
+"""Play complete games between simple bots on this machine.
 
 This tests the framework the way an orchestrator will use it: it makes a
 secured game with an admin token and lets each bot move with its own player
@@ -6,12 +6,15 @@ token through the public functions. The bots see only what an agent sees:
 the result of obg.state(). A bot claims a draw when the rules allow it.
 
 Usage (from the repository root):
-    python harness/run_match.py --white greedy --black random --games 3
+    python harness/run_match.py --game chess --white greedy --black random --games 3
+    python harness/run_match.py --game backgammon --games 3
+    python harness/run_match.py --game muhle --games 3
 
 Bots:
-    random   plays a random legal move.
-    greedy   mates if it can, else takes the most valuable piece, else gives
-             check, else plays a random move.
+    random   plays a random legal move (in backgammon it mostly rolls, and
+             takes most doubles).
+    greedy   chess only: mates if it can, else takes the most valuable piece,
+             else gives check, else plays a random move.
     sloppy   like random, but writes an illegal move 1 time in 5.
 """
 
@@ -52,7 +55,12 @@ class RandomBot:
         self.rng = rng
 
     def choose(self, view: dict) -> str:
-        return self.rng.choice(view["legal_moves"])
+        moves = view["legal_moves"]
+        if moves == ["roll", "double"]:
+            return "double" if self.rng.random() < 0.05 else "roll"
+        if moves == ["take", "pass"]:
+            return "take" if self.rng.random() < 0.75 else "pass"
+        return self.rng.choice(moves)
 
 
 class GreedyBot(RandomBot):
@@ -88,8 +96,8 @@ class SloppyBot(RandomBot):
 BOTS = {"random": RandomBot, "greedy": GreedyBot, "sloppy": SloppyBot}
 
 
-def play_game(game_id: str, bots: dict, admin: str, images: bool, quiet: bool) -> dict:
-    obg.new_game("chess", game_id, token=admin,
+def play_game(game: str, game_id: str, bots: dict, admin: str, images: bool, quiet: bool) -> dict:
+    obg.new_game(game, game_id, token=admin,
                  players={role: type(bot).__name__ for role, bot in bots.items()}, image=images)
     tokens = {role: obg.derive_token(admin, role) for role in bots}
     calls, started = 0, time.perf_counter()
@@ -98,7 +106,7 @@ def play_game(game_id: str, bots: dict, admin: str, images: bool, quiet: bool) -
         if view["status"] != "ongoing":
             break
         role = view["to_move"]
-        if view["draw_claim"]:
+        if view.get("draw_claim"):
             result = obg.claim_draw(game_id, token=tokens[role], image=images)
         else:
             result = obg.play(game_id, bots[role].choose(view), token=tokens[role], image=images)
@@ -107,15 +115,16 @@ def play_game(game_id: str, bots: dict, admin: str, images: bool, quiet: bool) -
             print(f"  {result['message']}")
     seconds = time.perf_counter() - started
     history = obg.history(game_id)
-    pgn_path = obg.store.game_dir(game_id) / "game.pgn"
-    pgn_path.write_text(history["export"], encoding="utf-8")
+    record = obg.store.game_dir(game_id) / ("game.pgn" if history["export"] else "moves.txt")
+    record.write_text(history["export"] or history["moves_text"], encoding="utf-8")
     return {"id": game_id, "result": view["result"], "reason": view["reason"], "plies": view["ply"],
-            "calls": calls, "seconds": seconds, "pgn": str(pgn_path), "image": view.get("image")}
+            "calls": calls, "seconds": seconds, "record": str(record), "image": view.get("image")}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--white", choices=BOTS, default="greedy")
+    parser.add_argument("--game", choices=obg.games(), default="chess")
+    parser.add_argument("--white", choices=BOTS, default="random")
     parser.add_argument("--black", choices=BOTS, default="random")
     parser.add_argument("--games", type=int, default=1)
     parser.add_argument("--seed", type=int, default=None, help="seed for the bots, for repeatable games")
@@ -124,6 +133,8 @@ def main() -> None:
     parser.add_argument("--quiet", action="store_true", help="do not print each move")
     args = parser.parse_args()
 
+    if args.game != "chess" and "greedy" in (args.white, args.black):
+        parser.error("the greedy bot plays chess only")
     if args.home:
         os.environ["OBG_HOME"] = args.home
     rng = random.Random(args.seed)
@@ -132,13 +143,13 @@ def main() -> None:
     summary = []
     run = time.strftime("%Y%m%d-%H%M%S")
     for n in range(1, args.games + 1):
-        game_id = f"match-{run}-{n}"
+        game_id = f"{args.game}-{run}-{n}"
         print(f"Game {game_id}: {args.white} (white) vs {args.black} (black)")
-        g = play_game(game_id, bots, admin, not args.no_images, args.quiet)
+        g = play_game(args.game, game_id, bots, admin, not args.no_images, args.quiet)
         per_call = g["seconds"] / max(1, g["calls"]) * 1000
         print(f"  {g['result']} ({g['reason']}) after {g['plies']} plies, "
               f"{per_call:.0f} ms per call.")
-        print(f"  PGN: {g['pgn']}")
+        print(f"  Moves: {g['record']}")
         summary.append(g)
     if len(summary) > 1:
         tally = {}

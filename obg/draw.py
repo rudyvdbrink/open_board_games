@@ -112,6 +112,22 @@ def text_font(size: int):
         return ImageFont.load_default()
 
 
+def wrap(lines: list[str], font, width: int) -> list[str]:
+    """Return the lines, broken at spaces so that each fits in width pixels."""
+    out = []
+    for line in lines:
+        words, current = line.split(" "), ""
+        for word in words:
+            test = f"{current} {word}" if current else word
+            if current and font.getlength(test) > width:
+                out.append(current)
+                current = word.lstrip()
+            else:
+                current = test
+        out.append(current)
+    return out
+
+
 def truetype(path: str, size: int):
     """Return the font file at path at the given pixel size (cached)."""
     return _truetype(path, size)
